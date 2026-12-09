@@ -11,7 +11,7 @@ The distances then returned are measured on the sphere again.
 """
 
 import math
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -55,6 +55,60 @@ class BoundingBox:
     max_lat: float
     min_lng: float
     max_lng: float
+
+
+@dataclass(frozen=True, eq=False)
+class Outline:
+    """The outline of a region, e.g. a country: rings of [lng, lat] points.
+
+    A point is inside when a ray from it, due east, crosses the rings an
+    odd number of times. Holes (lakes) and islands are rings like any
+    other, so they need no special handling. Degrees are used as flat
+    coordinates: right for an outline that does not cross the 180th
+    meridian (each ring of the US stays on one side of it).
+
+    Attributes:
+        edges: One row per edge of every ring: lng1, lat1, lng2, lat2.
+    """
+
+    edges: np.ndarray
+
+    @classmethod
+    def from_rings(
+        cls, rings: Iterable[Sequence[Sequence[float]]]
+    ) -> "Outline":
+        """Build an outline from its rings.
+
+        Args:
+            rings: Each ring's [lng, lat] points, in order; closed (first
+                point repeated at the end) or not.
+
+        Returns:
+            The outline.
+        """
+        edges = []
+        for ring in rings:
+            points = np.asarray(ring, dtype=float).reshape(-1, 2)
+            # Each point with the next one; the last with the first.
+            edges.append(np.hstack([points, np.roll(points, -1, axis=0)]))
+        return cls(np.vstack(edges))
+
+    def contains(self, point: Coordinates) -> bool:
+        """Tell whether a point is inside the outline.
+
+        Args:
+            point: The point.
+
+        Returns:
+            True if it is inside.
+        """
+        # The edges that span the point's latitude, and the longitude at
+        # which the ray meets each of them.
+        lat1, lat2 = self.edges[:, 1], self.edges[:, 3]
+        spans = (lat1 > point.lat) != (lat2 > point.lat)
+        lng1, lat1, lng2, lat2 = self.edges[spans].T
+        crossing = lng1 + (point.lat - lat1) * (lng2 - lng1) / (lat2 - lat1)
+        return bool(np.count_nonzero(crossing > point.lng) % 2)
 
 
 def meters_to(unit: str, meters: float) -> float:

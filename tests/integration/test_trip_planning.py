@@ -43,6 +43,7 @@ from planner.services.trip_planning import (
 )
 from tests.fakes import (
     NORTHTOWN,
+    SAMPLE_PLACES,
     SAMPLE_ROUTE,
     SOUTHTOWN,
     FakeGeocoder,
@@ -97,17 +98,20 @@ def north_trip(**fields: object) -> TripRequest:
     return by_name("Southtown, TX", "Northtown, SD", **fields)
 
 
-def planner(router: FakeRouter | None = None) -> TripPlanner:
+def planner(
+    router: FakeRouter | None = None, geocoder: FakeGeocoder | None = None
+) -> TripPlanner:
     """Build a planner on the fake geocoder and router.
 
     Args:
         router: The router; one that returns SAMPLE_ROUTE by default.
+        geocoder: The geocoder; one that knows SAMPLE_PLACES by default.
 
     Returns:
         The planner.
     """
     return TripPlanner(
-        FakeGeocoder(), router or FakeRouter(SAMPLE_ROUTE), CONFIG
+        geocoder or FakeGeocoder(), router or FakeRouter(SAMPLE_ROUTE), CONFIG
     )
 
 
@@ -175,6 +179,18 @@ def test_the_arrival_is_rounded_to_the_second(route_stations):
     assert result.estimated_arrival == DEPARTURE + timedelta(seconds=36_001)
 
 
+def test_the_arrival_counts_real_hours_across_a_clock_change(route_stations):
+    """Clocks go forward at 2:00 on 2099-03-08 in Chicago.
+
+    10 h after 20:00 CST is 7:00 CDT; adding to the clock time gave 6:00.
+    """
+    departure = datetime(2099, 3, 7, 20, 0, tzinfo=ZoneInfo("America/Chicago"))
+
+    result = planner().plan(north_trip(departure_time=departure))
+
+    assert result.estimated_arrival.isoformat() == "2099-03-08T07:00:00-05:00"
+
+
 def test_departure_defaults_to_now(route_stations):
     """No departure time means now, to the second, in the local zone."""
     before = datetime.now(ZoneInfo("UTC")).replace(microsecond=0)
@@ -213,18 +229,59 @@ def test_the_same_request_comes_from_the_cache(route_stations):
 
 
 def test_spelling_variants_share_the_cache(route_stations):
-    """Case, spacing and Saint/St. do not matter.
-
-    The fake geocoder knows only the exact spelling, so the variant can
-    only be answered from the cache.
-    """
+    """Case and spacing do not matter: one plan, one routing call."""
     router = FakeRouter(SAMPLE_ROUTE)
-    planner(router).plan(north_trip())
+    geocoder = FakeGeocoder(
+        SAMPLE_PLACES
+        | {" southtown ,TX": SOUTHTOWN, "NORTHTOWN,  sd": NORTHTOWN}
+    )
+    planner(router, geocoder).plan(north_trip())
 
-    again = planner(router).plan(by_name(" southtown ,TX", "NORTHTOWN,  sd"))
+    again = planner(router, geocoder).plan(
+        by_name(" southtown ,TX", "NORTHTOWN,  sd")
+    )
 
     assert not again.created
     assert len(router.calls) == 1
+
+
+def test_a_place_is_checked_even_when_its_plan_is_cached(route_stations):
+    """The answer does not depend on what the cache holds.
+
+    The variant has the cached plan's key, but this geocoder does not
+    know it: refused, as it would be with an empty cache.
+    """
+    planner().plan(north_trip())
+
+    with pytest.raises(exceptions.LocationNotFoundError):
+        planner().plan(by_name(" southtown ,TX", "Northtown, SD"))
+
+
+def test_a_cache_that_is_down_only_costs_the_cache(
+    route_stations, settings, caplog
+):
+    """Redis unreachable: each request is planned anew, none fails.
+
+    After the first failure the cache is left alone: one warning, not
+    one per read and write.
+    """
+    settings.CACHES = settings.CACHES | {
+        "trips": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": "redis://127.0.0.1:1/1",  # nothing listens here
+        }
+    }
+    router = FakeRouter(SAMPLE_ROUTE)
+
+    first = planner(router).plan(north_trip())
+    second = planner(router).plan(north_trip())
+
+    assert first.created
+    assert second.created
+    assert len(router.calls) == 2
+    assert Trip.objects.count() == 2
+    warnings = [r for r in caplog.records if "Trip cache" in r.getMessage()]
+    assert len(warnings) == 1
 
 
 def test_a_full_tank_is_the_default(route_stations):
@@ -283,6 +340,38 @@ def test_coordinates_outside_the_country_are_refused(route_stations):
     assert error.value.details == {"lat": 48.8566, "lng": 2.3522}
     assert router.calls == []
     assert Trip.objects.count() == 0
+
+
+def test_coordinates_far_from_any_road_are_refused(route_stations):
+    """The route starts at Southtown, 69.1 mi from the point sent."""
+    request = TripRequest(
+        start=LocationInput("", Coordinates(36.0, -100.0)),
+        finish=LocationInput("", NORTHTOWN),
+        start_fuel=None,
+        departure_time=DEPARTURE,
+    )
+
+    with pytest.raises(exceptions.NoRouteFoundError) as error:
+        planner().plan(request)
+
+    assert error.value.details == {
+        "location": "start",
+        "distance_to_road": 69.1,
+    }
+    assert Trip.objects.count() == 0
+
+
+def test_a_place_name_is_not_checked_against_the_road(route_stations):
+    """A name stands for a whole place: its centre may be off the road."""
+    geocoder = FakeGeocoder(
+        SAMPLE_PLACES | {"Wide, TX": Coordinates(36, -100)}
+    )
+
+    result = planner(geocoder=geocoder).plan(
+        by_name("Wide, TX", "Northtown, SD")
+    )
+
+    assert result.created
 
 
 def test_an_unknown_place_is_not_found(route_stations):
@@ -407,13 +496,24 @@ def test_the_planner_is_built_from_the_settings(settings):
         (Coordinates(41.8781, -87.6298), True),  # Chicago
         (Coordinates(61.2181, -149.9003), True),  # Anchorage
         (Coordinates(21.3069, -157.8583), True),  # Honolulu
+        (Coordinates(24.5551, -81.7800), True),  # Key West
+        (Coordinates(42.3314, -83.0458), True),  # Detroit
+        (Coordinates(32.5550, -117.0450), True),  # San Ysidro, CA
+        (Coordinates(48.9850, -123.0680), True),  # Point Roberts, WA
+        (Coordinates(52.93, 173.2), True),  # Attu, AK: east of 180
         (Coordinates(48.8566, 2.3522), False),  # Paris
         (Coordinates(19.4326, -99.1332), False),  # Mexico City
         (Coordinates(35.6762, 139.6503), False),  # Tokyo
+        (Coordinates(25.6866, -100.3161), False),  # Monterrey
+        (Coordinates(32.5149, -117.0382), False),  # Tijuana
+        (Coordinates(43.6532, -79.3832), False),  # Toronto
+        (Coordinates(42.3149, -83.0364), False),  # Windsor, Ontario
+        (Coordinates(49.2827, -123.1207), False),  # Vancouver
+        (Coordinates(26.0, -90.0), False),  # Gulf of Mexico
     ],
 )
 def test_the_country_check(point, inside):
-    """Contiguous states, Alaska and Hawaii are in; the rest is out."""
+    """The US outline: borders and coasts, not boxes around them."""
     assert is_inside_country(point, "US") is inside
 
 

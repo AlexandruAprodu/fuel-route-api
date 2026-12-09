@@ -12,6 +12,7 @@ import pytest
 
 from integrations.types import Coordinates
 from planner.services.geo import (
+    Outline,
     bounding_box,
     cumulative_distances,
     distance_between,
@@ -280,3 +281,30 @@ def test_projection_is_fast_enough():
 
     assert len(positions) == 5000
     assert min(timings) < 0.1
+
+
+# A 10 x 10 degree square with a 2 x 2 lake in the middle, and an island
+# off its east side; [lng, lat] like GeoJSON. The square is closed (first
+# point repeated), the lake and the island are not: both are accepted.
+SQUARE = [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]
+LAKE = [[4, 4], [6, 4], [6, 6], [4, 6]]
+ISLAND = [[12, 4], [13, 4], [13, 5]]
+
+
+@pytest.mark.parametrize(
+    ("lat", "lng", "inside"),
+    [
+        (2.0, 2.0, True),  # on land
+        (5.0, 5.0, False),  # in the lake
+        (5.0, 3.0, True),  # level with the lake, west of it
+        (4.2, 12.9, True),  # on the island
+        (5.0, 11.0, False),  # at sea, between land and island
+        (5.0, -1.0, False),  # west of everything
+        (11.0, 5.0, False),  # north of everything
+    ],
+)
+def test_outline_contains(lat, lng, inside):
+    """Inside the land or the island; not in the lake, not at sea."""
+    outline = Outline.from_rings([SQUARE, LAKE, ISLAND])
+
+    assert outline.contains(Coordinates(lat, lng)) is inside
