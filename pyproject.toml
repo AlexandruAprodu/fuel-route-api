@@ -1,0 +1,17 @@
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["*/migrations/*"]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "DJ", "SIM"]
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "config.settings"
+testpaths = ["tests"]
+addopts = "-m 'not e2e'"
+markers = ["e2e: end-to-end tests against live services (run manually: pytest -m e2e)"]
+filterwarnings = [
+    # collectstatic runs only in the Docker image, so STATIC_ROOT is absent during tests.
+    "ignore:No directory at:UserWarning:django.core.handlers.base",
+]

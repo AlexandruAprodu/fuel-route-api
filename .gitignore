@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Tooling
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Django
+staticfiles/
+*.sqlite3
+
+# Secrets
+.env
+
+# IDE / OS
+.idea/
+.vscode/
+*Zone.Identifier
+.DS_Store
+
+# Internal working notes (not part of the submission)
+PLANNING.md
+spotter-handoff.md
+exercise-instructions.md
+playground.py
+playground/
