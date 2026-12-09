@@ -34,6 +34,38 @@ class PlannerError(Exception):
         self.details = details or {}
 
 
+class LocationNotFoundError(PlannerError):
+    """A start or finish given as text is not a known place."""
+
+    code = "location_not_found"
+
+
+class LocationOutsideCountryError(PlannerError):
+    """A start or finish given as coordinates is outside the country."""
+
+    code = "location_outside_country"
+
+
+class NoRouteFoundError(PlannerError):
+    """No drivable road connects the start and the finish."""
+
+    code = "route_not_found"
+
+
+class RoutingUnavailableError(PlannerError):
+    """The routing service failed or answered with an error."""
+
+    code = "routing_unavailable"
+    http_status = 502
+
+
+class RoutingTimeoutError(PlannerError):
+    """The routing service did not answer in time."""
+
+    code = "routing_timeout"
+    http_status = 504
+
+
 class InsufficientStartFuelError(PlannerError):
     """The fuel in the tank at departure does not reach the first station.
 
