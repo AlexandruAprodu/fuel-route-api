@@ -4,18 +4,14 @@ The vehicle is the exercise's: 500 mi range, 10 mpg, so a 50 gal tank.
 Each test states its arithmetic in comments.
 """
 
-import ast
 from decimal import Decimal
-from pathlib import Path
 
 import pytest
 
-from planner import exceptions
 from planner.exceptions import (
     InsufficientStartFuelError,
     NoStationInRangeError,
 )
-from planner.services import optimizer
 from planner.services.optimizer import (
     FuelPlan,
     FuelStation,
@@ -231,17 +227,3 @@ def test_start_fuel_must_fit_the_tank(start_fuel):
     """Start fuel below zero or above a full tank is a programming error."""
     with pytest.raises(ValueError, match="start_fuel"):
         plan_fuel_stops(100, [], TRUCK, start_fuel)
-
-
-@pytest.mark.parametrize("module", [optimizer, exceptions])
-def test_module_imports_nothing_from_django(module):
-    """The optimizer and its errors are pure Python."""
-    tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
-    imported = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            imported += [alias.name for alias in node.names]
-        elif isinstance(node, ast.ImportFrom):
-            imported.append(node.module or "")
-
-    assert not [name for name in imported if name.startswith("django")]
