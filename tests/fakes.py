@@ -7,22 +7,24 @@ from integrations.geocoding.base import Geocoder, LocationNotFoundError
 from integrations.routing.base import Route, RoutingError, RoutingProvider
 from integrations.types import Coordinates
 
+SOUTHTOWN = Coordinates(35.0, -100.0)
+NORTHTOWN = Coordinates(45.0, -100.0)
+
 SAMPLE_PLACES = {
     "Big Cabin, OK": Coordinates(36.5376, -95.22937),
     "Gila Bend, AZ": Coordinates(32.9478, -112.7168),
     "Tomah, WI": Coordinates(43.9786, -90.5040),
+    # The two ends of SAMPLE_ROUTE: made-up towns, easy numbers.
+    "Southtown, TX": SOUTHTOWN,
+    "Northtown, SD": NORTHTOWN,
 }
 
-# Tomah, WI -> Big Cabin, OK -> Gila Bend, AZ, as straight lines.
-# Length: 919.0 + 1,644.4 = 2,563.4 km great-circle; a road is longer.
+# Straight north along the 100th meridian, 35 to 45 degrees north:
+# 10 x 111,195.08 m = 1,111,950.8 m = 690.934 mi, driven in 10 h.
 SAMPLE_ROUTE = Route(
-    points=[
-        SAMPLE_PLACES["Tomah, WI"],
-        SAMPLE_PLACES["Big Cabin, OK"],
-        SAMPLE_PLACES["Gila Bend, AZ"],
-    ],
-    distance_m=2_900_000.0,
-    duration_s=100_000.0,
+    points=[SOUTHTOWN, Coordinates(40.0, -100.0), NORTHTOWN],
+    distance_m=1_111_950.8,
+    duration_s=36_000.0,
     provider="fake",
 )
 

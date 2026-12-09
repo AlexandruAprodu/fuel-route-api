@@ -173,7 +173,9 @@ class TripPlanner:
                 there is no route, the routing service fails, or the
                 route cannot be fueled (see planner.exceptions).
         """
-        departure = request.departure_time or timezone.localtime()
+        departure = request.departure_time or timezone.localtime().replace(
+            microsecond=0
+        )
         start_fuel = self._start_fuel(request)
         key = self._cache_key(request, start_fuel)
 

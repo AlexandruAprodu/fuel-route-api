@@ -1,8 +1,9 @@
 """Integration tests of trip planning, on PostgreSQL with real commits.
 
-The route runs straight north along the 100th meridian, from 35 to 45
-degrees: 10 x 111,195.08 m = 1,111,950.8 m = 690.934 mi; 36,000 s = 10 h.
-Its stations are on the meridian, so their distances are exact:
+The route (tests.fakes.SAMPLE_ROUTE) runs straight north along the 100th
+meridian, from 35 to 45 degrees: 690.934 mi, 10 h. Its stations (the
+route_stations fixture) are on the meridian, so their distances are
+exact:
 
     A  36 N   69.093 mi  $3.500
     B  40 N  345.467 mi  $3.000
@@ -25,9 +26,9 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from django.db import IntegrityError
+from django.utils import timezone
 
 from integrations.routing import base as routing
-from integrations.routing.base import Route
 from integrations.types import Coordinates
 from planner import exceptions
 from planner.config import PlannerConfig, get_planner_config
@@ -40,19 +41,16 @@ from planner.services.trip_planning import (
     get_trip_planner,
     is_inside_country,
 )
-from tests.fakes import FakeGeocoder, FakeRouter
+from tests.fakes import (
+    NORTHTOWN,
+    SAMPLE_ROUTE,
+    SOUTHTOWN,
+    FakeGeocoder,
+    FakeRouter,
+)
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
-SOUTH = Coordinates(35.0, -100.0)
-NORTH = Coordinates(45.0, -100.0)
-NORTHBOUND = Route(
-    points=[SOUTH, Coordinates(40.0, -100.0), NORTH],
-    distance_m=1_111_950.8,
-    duration_s=36_000.0,
-    provider="fake",
-)
-PLACES = {"Southtown, TX": SOUTH, "Northtown, SD": NORTH}
 CONFIG = PlannerConfig(
     country="US",
     currency="USD",
@@ -65,56 +63,6 @@ CONFIG = PlannerConfig(
     stations_source="opis",
 )
 DEPARTURE = datetime(2026, 12, 10, 8, 0, tzinfo=ZoneInfo("America/Chicago"))
-
-
-def add_station(
-    external_id: str,
-    lat: float,
-    price: str,
-    lng: float = -100.0,
-    country: str = "US",
-) -> Station:
-    """Save a station.
-
-    Args:
-        external_id: Its id in the source, also used in its name.
-        lat: Its latitude.
-        price: Its price, as text.
-        lng: Its longitude; on the route by default.
-        country: Its country; the US by default.
-
-    Returns:
-        The station.
-    """
-    return Station.objects.create(
-        source="opis",
-        external_id=external_id,
-        name=f"STATION {external_id}",
-        city="Town",
-        region="XX",
-        country=country,
-        fuel_price=Decimal(price),
-        currency="USD",
-        lat=lat,
-        lng=lng,
-    )
-
-
-@pytest.fixture
-def stations() -> dict[str, Station]:
-    """Save the stations of the route, and two that must be ignored.
-
-    Returns:
-        The stations on the route, by id.
-    """
-    on_route = {
-        "A": add_station("A", 36.0, "3.500"),
-        "B": add_station("B", 40.0, "3.000"),
-        "C": add_station("C", 43.0, "3.200"),
-    }
-    add_station("FAR", 40.0, "1.000", lng=-99.5)  # 26 mi off the route
-    add_station("CANADA", 41.0, "0.500", country="CA")
-    return on_route
 
 
 def by_name(start: str, finish: str, **fields: object) -> TripRequest:
@@ -153,17 +101,17 @@ def planner(router: FakeRouter | None = None) -> TripPlanner:
     """Build a planner on the fake geocoder and router.
 
     Args:
-        router: The router; one that returns NORTHBOUND by default.
+        router: The router; one that returns SAMPLE_ROUTE by default.
 
     Returns:
         The planner.
     """
     return TripPlanner(
-        FakeGeocoder(PLACES), router or FakeRouter(NORTHBOUND), CONFIG
+        FakeGeocoder(), router or FakeRouter(SAMPLE_ROUTE), CONFIG
     )
 
 
-def test_a_plan_is_saved_with_its_stops(stations):
+def test_a_plan_is_saved_with_its_stops(route_stations):
     """One trip, its one stop at B, and everything the trip records."""
     result = planner().plan(north_trip())
 
@@ -174,8 +122,8 @@ def test_a_plan_is_saved_with_its_stops(stations):
         "Southtown, TX",
         "Northtown, SD",
     )
-    assert (trip.start_lat, trip.start_lng) == SOUTH
-    assert (trip.finish_lat, trip.finish_lng) == NORTH
+    assert (trip.start_lat, trip.start_lng) == SOUTHTOWN
+    assert (trip.finish_lat, trip.finish_lng) == NORTHTOWN
     assert trip.start_fuel == Decimal("50.000")  # a full tank
     assert (trip.vehicle_range, trip.vehicle_efficiency) == (500, 10)
     assert (trip.distance_unit, trip.fuel_unit, trip.currency) == (
@@ -198,14 +146,14 @@ def test_a_plan_is_saved_with_its_stops(stations):
 
     [stop] = trip.stops.all()
     assert stop.stop_number == 1
-    assert stop.station == stations["B"]
+    assert stop.station == route_stations["B"]
     assert stop.distance_from_start == pytest.approx(345.467, abs=1e-3)
     assert stop.fuel_price == Decimal("3.000")
     assert stop.fuel_bought == Decimal("19.093")
     assert stop.amount_paid == Decimal("57.28")
 
 
-def test_the_times_are_computed_for_the_request(stations):
+def test_the_times_are_computed_for_the_request(route_stations):
     """Arrival is departure plus the 10 h of driving."""
     result = planner().plan(north_trip())
 
@@ -213,27 +161,31 @@ def test_the_times_are_computed_for_the_request(stations):
     assert result.estimated_arrival == DEPARTURE + timedelta(hours=10)
 
 
-def test_departure_defaults_to_now(stations):
-    """No departure time means now, in the configured time zone."""
-    before = datetime.now(ZoneInfo("UTC"))
+def test_departure_defaults_to_now(route_stations):
+    """No departure time means now, to the second, in the local zone."""
+    before = datetime.now(ZoneInfo("UTC")).replace(microsecond=0)
 
-    result = planner().plan(north_trip(departure_time=None))
+    departure = planner().plan(north_trip(departure_time=None)).departure_time
 
-    assert before <= result.departure_time <= datetime.now(ZoneInfo("UTC"))
+    assert before <= departure <= datetime.now(ZoneInfo("UTC"))
+    assert departure.microsecond == 0
+    assert departure.utcoffset() == timezone.localtime().utcoffset()
 
 
-def test_the_price_is_copied_at_planning_time(stations):
+def test_the_price_is_copied_at_planning_time(route_stations):
     """A later price change does not change the plan."""
     trip = planner().plan(north_trip()).trip
 
-    Station.objects.filter(pk=stations["B"].pk).update(fuel_price="9.999")
+    Station.objects.filter(pk=route_stations["B"].pk).update(
+        fuel_price="9.999"
+    )
 
     assert TripStop.objects.get(trip=trip).fuel_price == Decimal("3.000")
 
 
-def test_the_same_request_comes_from_the_cache(stations):
+def test_the_same_request_comes_from_the_cache(route_stations):
     """Same trip, other departure: no new call, no new row, new times."""
-    router = FakeRouter(NORTHBOUND)
+    router = FakeRouter(SAMPLE_ROUTE)
     first = planner(router).plan(north_trip())
     later = DEPARTURE + timedelta(days=1)
 
@@ -246,13 +198,13 @@ def test_the_same_request_comes_from_the_cache(stations):
     assert second.estimated_arrival == later + timedelta(hours=10)
 
 
-def test_spelling_variants_share_the_cache(stations):
+def test_spelling_variants_share_the_cache(route_stations):
     """Case, spacing and Saint/St. do not matter.
 
     The fake geocoder knows only the exact spelling, so the variant can
     only be answered from the cache.
     """
-    router = FakeRouter(NORTHBOUND)
+    router = FakeRouter(SAMPLE_ROUTE)
     planner(router).plan(north_trip())
 
     again = planner(router).plan(by_name(" southtown ,TX", "NORTHTOWN,  sd"))
@@ -261,9 +213,9 @@ def test_spelling_variants_share_the_cache(stations):
     assert len(router.calls) == 1
 
 
-def test_a_full_tank_is_the_default(stations):
+def test_a_full_tank_is_the_default(route_stations):
     """No start fuel and 50 gal are the same request."""
-    router = FakeRouter(NORTHBOUND)
+    router = FakeRouter(SAMPLE_ROUTE)
     planner(router).plan(north_trip())
 
     again = planner(router).plan(north_trip(start_fuel=Decimal("50")))
@@ -271,9 +223,9 @@ def test_a_full_tank_is_the_default(stations):
     assert not again.created
 
 
-def test_another_start_fuel_is_another_plan(stations):
+def test_another_start_fuel_is_another_plan(route_stations):
     """40 gal: B buys 69.093 - 40 = 29.093 gal, $87.28."""
-    router = FakeRouter(NORTHBOUND)
+    router = FakeRouter(SAMPLE_ROUTE)
     planner(router).plan(north_trip())
 
     other = planner(router).plan(north_trip(start_fuel=Decimal("40")))
@@ -285,11 +237,11 @@ def test_another_start_fuel_is_another_plan(stations):
     assert other.trip.total_cost == Decimal("87.28")
 
 
-def test_coordinates_can_replace_names(stations):
+def test_coordinates_can_replace_names(route_stations):
     """Coordinates are used as given, and no query is stored."""
     request = TripRequest(
-        start=LocationInput("", SOUTH),
-        finish=LocationInput("", NORTH),
+        start=LocationInput("", SOUTHTOWN),
+        finish=LocationInput("", NORTHTOWN),
         start_fuel=None,
         departure_time=DEPARTURE,
     )
@@ -297,16 +249,16 @@ def test_coordinates_can_replace_names(stations):
     trip = planner().plan(request).trip
 
     assert (trip.start_query, trip.finish_query) == ("", "")
-    assert (trip.start_lat, trip.start_lng) == SOUTH
+    assert (trip.start_lat, trip.start_lng) == SOUTHTOWN
     assert trip.total_cost == Decimal("57.28")
 
 
-def test_coordinates_outside_the_country_are_refused(stations):
+def test_coordinates_outside_the_country_are_refused(route_stations):
     """Paris is not in the US; the router is not called."""
-    router = FakeRouter(NORTHBOUND)
+    router = FakeRouter(SAMPLE_ROUTE)
     request = TripRequest(
         start=LocationInput("", Coordinates(48.8566, 2.3522)),
-        finish=LocationInput("", NORTH),
+        finish=LocationInput("", NORTHTOWN),
         start_fuel=None,
         departure_time=DEPARTURE,
     )
@@ -319,9 +271,9 @@ def test_coordinates_outside_the_country_are_refused(stations):
     assert Trip.objects.count() == 0
 
 
-def test_an_unknown_place_is_not_found(stations):
+def test_an_unknown_place_is_not_found(route_stations):
     """A name the geocoder does not know; the router is not called."""
-    router = FakeRouter(NORTHBOUND)
+    router = FakeRouter(SAMPLE_ROUTE)
 
     with pytest.raises(exceptions.LocationNotFoundError) as error:
         planner(router).plan(by_name("Atlantis, TX", "Northtown, SD"))
@@ -348,7 +300,7 @@ def test_an_unknown_place_is_not_found(stations):
     ],
 )
 def test_routing_failures_become_planner_errors(
-    stations, routing_error, planner_error, status
+    route_stations, routing_error, planner_error, status
 ):
     """Each routing failure has its error and status; nothing is kept.
 
@@ -370,7 +322,7 @@ def test_a_route_without_stations_cannot_be_fueled():
     assert Trip.objects.count() == 0
 
 
-def test_a_failed_save_leaves_nothing(stations, monkeypatch):
+def test_a_failed_save_leaves_nothing(route_stations, monkeypatch):
     """The stops fail to save: no trip, no stop, nothing cached."""
 
     def fail(*args: object, **kwargs: object) -> None:
@@ -385,7 +337,7 @@ def test_a_failed_save_leaves_nothing(stations, monkeypatch):
         """
         raise IntegrityError("simulated failure")
 
-    router = FakeRouter(NORTHBOUND)
+    router = FakeRouter(SAMPLE_ROUTE)
     monkeypatch.setattr(TripStop.objects, "bulk_create", fail)
 
     with pytest.raises(IntegrityError):
@@ -398,9 +350,9 @@ def test_a_failed_save_leaves_nothing(stations, monkeypatch):
     assert len(router.calls) == 2
 
 
-def test_a_cached_trip_that_is_gone_is_planned_again(stations):
+def test_a_cached_trip_that_is_gone_is_planned_again(route_stations):
     """A cached id whose trip was deleted is not an error."""
-    router = FakeRouter(NORTHBOUND)
+    router = FakeRouter(SAMPLE_ROUTE)
     planner(router).plan(north_trip())
     Trip.objects.all().delete()
 
@@ -411,7 +363,7 @@ def test_a_cached_trip_that_is_gone_is_planned_again(stations):
 
 
 def test_a_trip_with_stops_loads_in_three_queries(
-    stations, django_assert_num_queries
+    route_stations, django_assert_num_queries
 ):
     """Trip, stops, stations: three queries, however many stops."""
     trip_id = planner().plan(north_trip()).trip.pk
