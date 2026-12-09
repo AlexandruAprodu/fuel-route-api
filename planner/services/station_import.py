@@ -1,14 +1,18 @@
-"""Load fuel stations from an OPIS price CSV (the Spotter file).
+"""Load fuel stations from a price file into the database.
 
 Steps: read the file -> keep the requested country -> drop invalid rows ->
 keep one row per station (the lowest price) -> geocode -> one atomic upsert.
 Safe to run again: stations are updated in place, never duplicated or
 deleted.
+
+Each price source has its own reader, registered in READERS. Today there is
+one: "opis", the Spotter file. A new source is a new reader function plus
+one line in READERS.
 """
 
 import csv
 import logging
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -18,11 +22,11 @@ from django.db import transaction
 
 from integrations.geocoding.base import Geocoder, LocationNotFoundError
 from integrations.geocoding.us_states import US_STATES
+from integrations.types import Coordinates
 from planner.models import Station
 
 logger = logging.getLogger(__name__)
 
-OPIS_SOURCE = "opis"
 # The OPIS file mixes countries: a station's region (state or province)
 # tells which country it is in.
 REGIONS_BY_COUNTRY = {"US": frozenset(US_STATES)}
@@ -44,15 +48,17 @@ UPDATED_FIELDS = [
 
 @dataclass(frozen=True)
 class StationRow:
-    """One clean row of the price file.
+    """One clean row of a price file.
 
     Attributes:
-        external_id: The station's id in the file (OPIS Truckstop ID).
+        external_id: The station's id in the source.
         name: The station's name.
         address: Free-text address, usually a highway exit.
         city: The city the station is in.
         region: State or province code.
         fuel_price: Price per fuel unit, rounded to 3 decimals.
+        coordinates: The station's position, when the source gives it;
+            None means the city is geocoded instead.
     """
 
     external_id: str
@@ -61,6 +67,7 @@ class StationRow:
     city: str
     region: str
     fuel_price: Decimal
+    coordinates: Coordinates | None = None
 
 
 @dataclass
@@ -105,16 +112,17 @@ def import_stations(
     country: str,
     currency: str,
 ) -> ImportReport:
-    """Import the stations of an OPIS price CSV into the database.
+    """Import the stations of a price file into the database.
 
     All stations are written in one transaction: either the whole file is
     imported or nothing changes. Once committed, the ``trips`` cache is
     cleared, because new prices make cached trip plans stale.
 
     Args:
-        path: The OPIS CSV file.
+        path: The price file.
         geocoder: Turns "City, ST" into coordinates.
-        source: Price source stored on each station, e.g. "opis".
+        source: The price source: picks the reader in READERS and is
+            stored on each station, e.g. "opis".
         country: ISO 3166-1 alpha-2 code of the stations to keep.
         currency: ISO 4217 code of the prices, e.g. "USD".
 
@@ -122,9 +130,8 @@ def import_stations(
         The counts of rows read, stations created, updated and skipped.
     """
     report = ImportReport()
-    rows = keep_cheapest_per_station(
-        read_opis_csv(path, country, report), report
-    )
+    read = READERS[source]
+    rows = keep_cheapest_per_station(read(path, country, report), report)
     stations = []
     for row in rows:
         station = _to_station(row, geocoder, report, source, country, currency)
@@ -179,6 +186,13 @@ def read_opis_csv(
                 report.skipped_invalid += 1
                 continue
             yield row
+
+
+# A reader takes (path, country, report) and yields the clean rows.
+StationReader = Callable[[Path, str, ImportReport], Iterator[StationRow]]
+
+# Price source -> its reader. A new source is one more line here.
+READERS: dict[str, StationReader] = {"opis": read_opis_csv}
 
 
 def keep_cheapest_per_station(
@@ -246,11 +260,12 @@ def _to_station(
     country: str,
     currency: str,
 ) -> Station | None:
-    """Geocode a row and build the (unsaved) station.
+    """Build the (unsaved) station, geocoding its city if needed.
 
     Args:
         row: A clean row.
-        geocoder: Turns "City, ST" into coordinates.
+        geocoder: Turns "City, ST" into coordinates; used only when the
+            row has no coordinates of its own.
         report: Receives the count of rows that could not be geocoded.
         source: Price source stored on the station.
         country: ISO 3166-1 alpha-2 code stored on the station.
@@ -259,17 +274,20 @@ def _to_station(
     Returns:
         The station, or None when its city was not found (logged).
     """
-    try:
-        lat, lng = geocoder.geocode(f"{row.city}, {row.region}")
-    except LocationNotFoundError:
-        report.skipped_not_geocoded += 1
-        logger.warning(
-            "Station %s skipped: '%s, %s' not geocoded",
-            row.external_id,
-            row.city,
-            row.region,
-        )
-        return None
+    coordinates = row.coordinates
+    if coordinates is None:
+        try:
+            coordinates = geocoder.geocode(f"{row.city}, {row.region}")
+        except LocationNotFoundError:
+            report.skipped_not_geocoded += 1
+            logger.warning(
+                "Station %s skipped: '%s, %s' not geocoded",
+                row.external_id,
+                row.city,
+                row.region,
+            )
+            return None
+    lat, lng = coordinates
     return Station(
         source=source,
         external_id=row.external_id,

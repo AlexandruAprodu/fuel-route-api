@@ -1,22 +1,23 @@
-"""Django settings for the fuel route API.
+"""Settings shared by every environment.
 
-Every value comes from the environment, so one image runs anywhere; the
-variables are listed in .env.example. Only DJANGO_SECRET_KEY is required.
-A local .env file is read when present; real environment variables win.
+Not used directly: DJANGO_SETTINGS_MODULE names one module (develop,
+staging, production or test), which imports these and sets what differs,
+starting with SECRET_KEY and DEBUG. Values come from the environment (see
+.env.example); a local .env file is read when present, and real
+environment variables win over it.
 """
 
 from pathlib import Path
 
 import environ
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
 env = environ.Env()
 environ.Env.read_env(BASE_DIR / ".env")
 
 # --- Security ---------------------------------------------------------------
-SECRET_KEY = env("DJANGO_SECRET_KEY")  # required: no default on purpose
-DEBUG = env.bool("DJANGO_DEBUG", default=False)
+DEBUG = False
 ALLOWED_HOSTS = env.list(
     "DJANGO_ALLOWED_HOSTS", default=["localhost", "127.0.0.1"]
 )
@@ -177,3 +178,5 @@ GEOCODER = env(
 STATIONS_CSV_PATH = BASE_DIR / env(
     "STATIONS_CSV_PATH", default="data/fuel-prices-for-be-assessment.csv"
 )
+# Which reader parses that file (planner.services.station_import.READERS).
+STATIONS_SOURCE = env("STATIONS_SOURCE", default="opis")

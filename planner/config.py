@@ -18,12 +18,14 @@ class PlannerConfig:
     Attributes:
         country: ISO 3166-1 alpha-2 code of the country served, e.g. "US".
         currency: ISO 4217 code of the fuel prices, e.g. "USD".
-        stations_csv_path: The fuel price CSV imported at startup.
+        stations_csv_path: The fuel price file imported at startup.
+        stations_source: Which reader parses that file, e.g. "opis".
     """
 
     country: str
     currency: str
     stations_csv_path: Path
+    stations_source: str
 
 
 @lru_cache
@@ -37,4 +39,5 @@ def get_planner_config() -> PlannerConfig:
         country=settings.COUNTRY,
         currency=settings.CURRENCY,
         stations_csv_path=Path(settings.STATIONS_CSV_PATH),
+        stations_source=settings.STATIONS_SOURCE,
     )

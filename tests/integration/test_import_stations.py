@@ -9,8 +9,14 @@ from django.core.cache import caches
 from django.core.management import CommandError, call_command
 from django.db import IntegrityError, transaction
 
+from integrations.types import Coordinates
 from planner.models import Station
-from planner.services.station_import import ImportReport, import_stations
+from planner.services.station_import import (
+    READERS,
+    ImportReport,
+    StationRow,
+    import_stations,
+)
 from tests.fakes import FakeGeocoder
 
 pytestmark = pytest.mark.django_db
@@ -146,6 +152,54 @@ def test_command_prints_the_report(opis_sample_csv, settings):
 
     assert "created: 2" in out.getvalue()
     assert Station.objects.count() == 2
+
+
+def test_command_rejects_an_unknown_source(settings):
+    """A source without a reader stops the command and lists the known."""
+    settings.STATIONS_SOURCE = "nope"
+
+    with pytest.raises(CommandError, match="Known: opis"):
+        call_command("import_stations")
+
+
+def test_rows_with_coordinates_are_not_geocoded(monkeypatch, tmp_path):
+    """A source that gives coordinates skips geocoding for its rows."""
+
+    def read_with_coordinates(path, country, report):
+        """Read a fake source whose rows carry coordinates.
+
+        Args:
+            path: Ignored.
+            country: Ignored.
+            report: Receives the count of rows read.
+
+        Yields:
+            One row, with coordinates.
+        """
+        report.rows_read += 1
+        yield StationRow(
+            external_id="9",
+            name="GEO STOP",
+            address="",
+            city="Nowhere",
+            region="TX",
+            fuel_price=Decimal("3.1"),
+            coordinates=Coordinates(31.0, -100.0),
+        )
+
+    monkeypatch.setitem(READERS, "geo", read_with_coordinates)
+
+    report = import_stations(
+        tmp_path / "unused.csv",
+        FakeGeocoder(places={}),  # knows no place at all
+        source="geo",
+        country="US",
+        currency="USD",
+    )
+
+    station = Station.objects.get(source="geo", external_id="9")
+    assert (report.created, report.skipped_not_geocoded) == (1, 0)
+    assert (station.lat, station.lng) == (31.0, -100.0)
 
 
 def test_command_fails_clearly_when_the_file_is_missing(tmp_path):
