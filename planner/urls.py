@@ -1,8 +1,10 @@
-"""URLs of the planner API, mounted under ``api/v1/``.
+"""URLs of the planner API, mounted under ``api/v1/``."""
 
-The trip endpoints are added in #6.
-"""
+from django.urls import path
 
-from django.urls import URLPattern
+from planner.views import TripCreateView, TripDetailView
 
-urlpatterns: list[URLPattern] = []
+urlpatterns = [
+    path("trips", TripCreateView.as_view(), name="trip-create"),
+    path("trips/<int:pk>", TripDetailView.as_view(), name="trip-detail"),
+]
