@@ -20,7 +20,6 @@ from integrations.types import Coordinates
 
 EARTH_RADIUS_M = 6_371_008.8  # mean radius
 METERS_PER_UNIT = {"mi": 1609.344, "km": 1000.0}
-POLYLINE6_SCALE = 1e6
 # project_on_route measures a few stations against every segment per
 # pass. At this many station-segment pairs its work arrays stay in the
 # CPU cache: measured 2.5 times faster than passes twice as large.
@@ -85,32 +84,6 @@ def distance_between(a: Coordinates, b: Coordinates, unit: str) -> float:
     lat, lng = _radians([a, b])
     meters = _haversine_m(lat[0], lng[0], lat[1], lng[1])
     return meters_to(unit, float(meters))
-
-
-def decode_polyline6(encoded: str) -> list[Coordinates]:
-    """Decode a polyline with 6 decimals, as OSRM's polyline6 geometry.
-
-    Args:
-        encoded: The encoded polyline.
-
-    Returns:
-        The points, in order.
-
-    Raises:
-        ValueError: If the text is not a valid polyline.
-    """
-    values = _decode_values(encoded)
-    if len(values) % 2:
-        raise ValueError("Polyline has a latitude without a longitude.")
-    points = []
-    lat = lng = 0
-    for index in range(0, len(values), 2):
-        lat += values[index]
-        lng += values[index + 1]
-        points.append(
-            Coordinates(lat / POLYLINE6_SCALE, lng / POLYLINE6_SCALE)
-        )
-    return points
 
 
 def simplify(
@@ -362,34 +335,6 @@ def _distances_to_segment(
     along = (off_x * dx + off_y * dy) / length2 if length2 else 0.0
     along = np.clip(along, 0.0, 1.0)
     return np.hypot(off_x - along * dx, off_y - along * dy)
-
-
-def _decode_values(encoded: str) -> list[int]:
-    """Decode the signed integers of an encoded polyline.
-
-    Args:
-        encoded: The encoded polyline.
-
-    Returns:
-        The integers, in order.
-
-    Raises:
-        ValueError: If a character is invalid or the text ends mid-value.
-    """
-    values = []
-    result = shift = 0
-    for char in encoded:
-        chunk = ord(char) - 63
-        if not 0 <= chunk < 64:
-            raise ValueError(f"Invalid polyline character {char!r}.")
-        result |= (chunk & 0x1F) << shift
-        shift += 5
-        if chunk < 0x20:
-            values.append(~(result >> 1) if result & 1 else result >> 1)
-            result = shift = 0
-    if shift:
-        raise ValueError("Polyline ends in the middle of a value.")
-    return values
 
 
 def _meters_per(unit: str) -> float:
