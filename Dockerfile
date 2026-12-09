@@ -13,7 +13,8 @@ RUN pip install -r requirements.txt
 
 COPY . .
 
-# Static files are baked into the image; the secret is a throwaway needed only to load settings.
+# Static files are baked into the image. The secret is a throwaway, needed
+# only to load the settings.
 RUN DJANGO_SECRET_KEY=build-only python manage.py collectstatic --noinput \
     && chmod +x docker/entrypoint.sh \
     && useradd --create-home app
@@ -23,4 +24,5 @@ EXPOSE 8000
 
 ENTRYPOINT ["docker/entrypoint.sh"]
 # Worker count comes from WEB_CONCURRENCY, which gunicorn reads by itself.
-CMD ["gunicorn", "config.wsgi:application", "--bind", "0.0.0.0:8000", "--access-logfile", "-"]
+CMD ["gunicorn", "config.wsgi:application", \
+     "--bind", "0.0.0.0:8000", "--access-logfile", "-"]

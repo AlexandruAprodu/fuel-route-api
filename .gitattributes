@@ -1,0 +1,4 @@
+# LF everywhere, whatever the machine's git settings: the code runs in
+# Linux containers, and a CRLF shebang breaks docker/entrypoint.sh
+# ("no such file or directory").
+* text=auto eol=lf

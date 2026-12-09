@@ -1,3 +1,5 @@
+"""ASGI entry point, for an async server; the image itself uses WSGI."""
+
 import os
 
 from django.core.asgi import get_asgi_application

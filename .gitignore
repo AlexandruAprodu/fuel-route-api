@@ -17,12 +17,6 @@ staticfiles/
 # Secrets
 .env
 
-# IDE / OS
-.idea/
-.vscode/
-*Zone.Identifier
-.DS_Store
-
 # Internal working notes (not part of the submission)
 PLANNING.md
 spotter-handoff.md
