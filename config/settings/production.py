@@ -1,7 +1,9 @@
 """Settings for production, and for staging, which imports them.
 
-Fails fast when a required value is missing: DJANGO_SECRET_KEY and
-DJANGO_ALLOWED_HOSTS have no default. DEBUG is always off. HTTPS is assumed
+Fails fast when a required value is missing: DJANGO_SECRET_KEY,
+DJANGO_ALLOWED_HOSTS, DATABASE_URL, REDIS_URL and TRIP_CACHE_URL have no
+default here (base.py's localhost defaults are for a developer's machine
+only). DEBUG is always off. HTTPS is assumed
 to end at a load balancer or reverse proxy in front of the app, which sets
 X-Forwarded-Proto.
 """
@@ -13,6 +15,11 @@ SECRET_KEY = env("DJANGO_SECRET_KEY")
 DEBUG = False
 ALLOWED_HOSTS = env.list("DJANGO_ALLOWED_HOSTS")
 CSRF_TRUSTED_ORIGINS = env.list("DJANGO_CSRF_TRUSTED_ORIGINS", default=[])
+
+# --- Services: no localhost fallback ----------------------------------------
+DATABASES["default"].update(env.db("DATABASE_URL"))  # noqa: F405
+CACHES["default"]["LOCATION"] = env("REDIS_URL")  # noqa: F405
+CACHES["trips"]["LOCATION"] = env("TRIP_CACHE_URL")  # noqa: F405
 
 # --- HTTPS ------------------------------------------------------------------
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")

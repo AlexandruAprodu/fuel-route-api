@@ -6,7 +6,7 @@ serializers add what belongs to the request (times, meta), read from the
 serializer context.
 """
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -35,6 +35,9 @@ LOCATION_SCHEMA = {
     "description": 'A US place as "City, ST", or its coordinates.',
 }
 
+# Python's dates end with year 9999; a year is room enough for any drive.
+LATEST_DEPARTURE = datetime(9999, 1, 1, tzinfo=UTC)
+
 
 class CoordinatesSerializer(serializers.Serializer):
     """Coordinates sent by a client: {"lat": .., "lng": ..}."""
@@ -52,6 +55,8 @@ class LocationField(serializers.Field):
         "invalid": 'Expected "City, ST" text or {{"lat": .., "lng": ..}}.',
         "blank": "This field may not be blank.",
         "too_long": "Ensure this field has no more than 255 characters.",
+        # PostgreSQL cannot store them.
+        "null_characters": "Null characters are not allowed.",
     }
 
     def to_internal_value(self, data: Any) -> LocationInput:
@@ -69,6 +74,8 @@ class LocationField(serializers.Field):
                 self.fail("blank")
             if len(query) > 255:
                 self.fail("too_long")
+            if "\x00" in query:
+                self.fail("null_characters")
             return LocationInput(query=query, coordinates=None)
         if isinstance(data, dict):
             coordinates = CoordinatesSerializer(data=data)
@@ -133,7 +140,7 @@ class TripRequestSerializer(serializers.Serializer):
         return value
 
     def validate_departure_time(self, value: datetime) -> datetime:
-        """Refuse a departure in the past, beyond a small tolerance.
+        """Refuse a departure in the past, or too late to arrive.
 
         Args:
             value: The departure time, with its time zone.
@@ -142,13 +149,17 @@ class TripRequestSerializer(serializers.Serializer):
             The departure time.
 
         Raises:
-            ValidationError: It is in the past.
+            ValidationError: It is in the past (beyond a small
+                tolerance), or so late that the arrival would fall after
+                the last date Python can write.
         """
         tolerance = timedelta(
             seconds=get_planner_config().departure_tolerance_s
         )
         if value < timezone.now() - tolerance:
             raise serializers.ValidationError("Must not be in the past.")
+        if value >= LATEST_DEPARTURE:
+            raise serializers.ValidationError("Must be before 9999-01-01.")
         return value
 
     def trip_request(self) -> TripRequest:

@@ -142,7 +142,7 @@ def plan_fuel_stops(
     if start_fuel < needed:
         raise InsufficientStartFuelError(
             f"The start fuel ({start_fuel}) does not reach the first fuel "
-            f"station, {path[0].distance_from_start} away.",
+            f"station, {path[0].distance_from_start:.1f} away.",
             details={"minimum_start_fuel": float(_round_up(needed))},
         )
 
@@ -188,13 +188,13 @@ def _check_gaps(path: list[FuelStation], max_range: Decimal) -> None:
     for station in path:
         position = _decimal(station.distance_from_start)
         if position - previous > max_range:
+            # Rounded like every distance the API gives.
+            start, end = round(float(previous), 1), round(float(position), 1)
+            limit = float(max_range)
             raise NoStationInRangeError(
-                f"No fuel station between {previous} and {position} from "
-                f"the start: longer than the vehicle range ({max_range}).",
-                details={
-                    "gap_start": float(previous),
-                    "gap_end": float(position),
-                },
+                f"No fuel station between {start} and {end} from the "
+                f"start: longer than the vehicle range ({limit:g}).",
+                details={"gap_start": start, "gap_end": end},
             )
         previous = position
 

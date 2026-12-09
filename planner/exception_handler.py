@@ -6,12 +6,16 @@ Planner errors carry their own code and status; DRF's errors (validation,
 malformed JSON, not found, wrong method, wrong media type) keep their
 status and are rewritten in this format. Anything else is logged and
 answered with a generic 500, never with the stack trace.
+
+Errors outside the API views (a URL that matches no route, a failure in
+a middleware) reach Django's own handlers, set in config.urls to
+not_found and server_error below, so they get this format too.
 """
 
 import logging
 from typing import Any
 
-from django.http import Http404
+from django.http import Http404, HttpRequest, JsonResponse
 from rest_framework import exceptions
 from rest_framework.response import Response
 from rest_framework.views import exception_handler
@@ -74,6 +78,38 @@ def error_response(
         The response.
     """
     return Response(_body(code, message, details or {}), status=status)
+
+
+def not_found(
+    request: HttpRequest, exception: Exception | None = None
+) -> JsonResponse:
+    """Answer a URL that matches no route. Django's handler404.
+
+    Args:
+        request: The request.
+        exception: Why nothing was found; not shown.
+
+    Returns:
+        A 404 in the error format.
+    """
+    return JsonResponse(_body("not_found", "Not found.", {}), status=404)
+
+
+def server_error(request: HttpRequest) -> JsonResponse:
+    """Answer an error raised outside the API views. Django's handler500.
+
+    Django has already logged it.
+
+    Args:
+        request: The request.
+
+    Returns:
+        A 500 in the error format.
+    """
+    return JsonResponse(
+        _body("internal_error", "An unexpected error occurred.", {}),
+        status=500,
+    )
 
 
 def _body(code: str, message: str, details: Any) -> dict[str, Any]:

@@ -184,12 +184,13 @@ class TripPlanner:
         if created:
             trip = self._load(self._plan_new_trip(request, start_fuel, key))
 
+        # To the second, like the departure.
+        driving = timedelta(seconds=round(trip.estimated_duration * 3600))
         return PlanningResult(
             trip=trip,
             created=created,
             departure_time=departure,
-            estimated_arrival=departure
-            + timedelta(hours=trip.estimated_duration),
+            estimated_arrival=departure + driving,
         )
 
     def _plan_new_trip(

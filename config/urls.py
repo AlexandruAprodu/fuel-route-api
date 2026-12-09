@@ -19,3 +19,7 @@ urlpatterns = [
     ),
     path("api/v1/", include("planner.urls")),
 ]
+
+# Errors outside the API views get the API's error format too.
+handler404 = "planner.exception_handler.not_found"
+handler500 = "planner.exception_handler.server_error"
