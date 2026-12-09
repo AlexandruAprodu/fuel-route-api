@@ -1,4 +1,8 @@
+"""URLs of the planner API, mounted under ``api/v1/``.
+
+The trip endpoints are added in #6.
+"""
+
 from django.urls import URLPattern
 
-# Trip endpoints are added in #6.
 urlpatterns: list[URLPattern] = []
