@@ -11,6 +11,7 @@ venv
 staticfiles
 tests
 scripts
+postman
 playground
 playground.py
 PLANNING.md

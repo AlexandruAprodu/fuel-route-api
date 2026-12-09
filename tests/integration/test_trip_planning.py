@@ -161,6 +161,20 @@ def test_the_times_are_computed_for_the_request(route_stations):
     assert result.estimated_arrival == DEPARTURE + timedelta(hours=10)
 
 
+def test_the_arrival_is_rounded_to_the_second(route_stations):
+    """10 h and 0.6 s of driving: the arrival is 1 s later, no fraction."""
+    route = routing.Route(
+        points=SAMPLE_ROUTE.points,
+        distance_m=SAMPLE_ROUTE.distance_m,
+        duration_s=36_000.6,
+        provider="fake",
+    )
+
+    result = planner(FakeRouter(route)).plan(north_trip())
+
+    assert result.estimated_arrival == DEPARTURE + timedelta(seconds=36_001)
+
+
 def test_departure_defaults_to_now(route_stations):
     """No departure time means now, to the second, in the local zone."""
     before = datetime.now(ZoneInfo("UTC")).replace(microsecond=0)

@@ -6,6 +6,7 @@ one of tests.fakes.SAMPLE_ROUTE with the route_stations fixture: one stop
 at B, 19.093 gal for $57.28 (worked out in that fixture's docstring).
 """
 
+import json
 import logging
 from datetime import datetime, timedelta
 
@@ -16,6 +17,7 @@ from rest_framework.test import APIClient
 
 from integrations.routing import base as routing
 from integrations.routing.base import get_routing_provider
+from planner.exception_handler import server_error
 from planner.models import Trip
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -194,6 +196,33 @@ def test_an_unknown_trip_is_not_found(api):
     assert response.json()["error"]["code"] == "not_found"
 
 
+@pytest.mark.parametrize(
+    "url", ["/api/v1/trips/", "/api/v1/trips/abc", "/api/v2/trips"]
+)
+def test_an_unknown_url_is_not_found_in_the_error_format(api, url):
+    """No route matches, so no API view runs: still JSON, not HTML."""
+    response = api.get(url)
+
+    assert response.status_code == 404
+    assert response.json() == {
+        "error": {"code": "not_found", "message": "Not found.", "details": {}}
+    }
+
+
+def test_an_error_outside_the_api_views_is_a_500_in_the_error_format(rf):
+    """Django's handler500 answers in the error format too."""
+    response = server_error(rf.get(TRIPS))
+
+    assert response.status_code == 500
+    assert json.loads(response.content) == {
+        "error": {
+            "code": "internal_error",
+            "message": "An unexpected error occurred.",
+            "details": {},
+        }
+    }
+
+
 def test_coordinates_can_replace_names(api, route_stations):
     """Coordinates in, no query stored."""
     response = post(
@@ -248,6 +277,10 @@ def test_unknown_fields_are_ignored(api, route_stations):
         ({"start_fuel": "a lot"}, "start_fuel"),
         ({"departure_time": "2020-01-01T08:00:00-06:00"}, "departure_time"),
         ({"departure_time": "tomorrow"}, "departure_time"),
+        # Arriving after year 9999 overflowed Python's datetime: a 500.
+        ({"departure_time": "9999-12-31T23:00:00Z"}, "departure_time"),
+        # Found by the geocoder, then refused by PostgreSQL: a 500.
+        ({"start": "Southtown\x00, TX"}, "start"),
     ],
     ids=[
         "start null",
@@ -262,6 +295,8 @@ def test_unknown_fields_are_ignored(api, route_stations):
         "fuel not a number",
         "departure in the past",
         "departure not a time",
+        "departure too late to arrive",
+        "start with a null character",
     ],
 )
 def test_an_invalid_body_is_refused(api, change, field):
@@ -359,10 +394,11 @@ def test_a_route_without_stations_is_refused(api):
     assert response["status"] == 422
     error = error_of(response)
     assert error["code"] == "no_station_in_range"
-    assert error["details"] == {
-        "gap_start": 0.0,
-        "gap_end": pytest.approx(690.934, abs=1e-3),
-    }
+    assert error["details"] == {"gap_start": 0.0, "gap_end": 690.9}
+    assert error["message"] == (
+        "No fuel station between 0.0 and 690.9 from the start: longer "
+        "than the vehicle range (500)."
+    )
 
 
 def test_too_little_start_fuel_is_refused(api, route_stations):
@@ -373,6 +409,10 @@ def test_too_little_start_fuel_is_refused(api, route_stations):
     error = error_of(response)
     assert error["code"] == "insufficient_start_fuel"
     assert error["details"] == {"minimum_start_fuel": 6.91}
+    assert error["message"] == (
+        "The start fuel (5.000) does not reach the first fuel station, "
+        "69.1 away."
+    )
 
 
 @pytest.mark.parametrize(
