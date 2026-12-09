@@ -7,6 +7,7 @@ import pytest
 from django.core.cache import caches
 
 from integrations.geocoding.base import get_geocoder
+from integrations.routing.base import get_routing_provider
 from planner.config import get_planner_config
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -39,11 +40,12 @@ def fresh_settings_objects() -> Iterator[None]:
     Yields:
         Nothing; the cached objects are dropped before and after the test.
     """
-    get_geocoder.cache_clear()
-    get_planner_config.cache_clear()
+    factories = [get_geocoder, get_routing_provider, get_planner_config]
+    for factory in factories:
+        factory.cache_clear()
     yield
-    get_geocoder.cache_clear()
-    get_planner_config.cache_clear()
+    for factory in factories:
+        factory.cache_clear()
 
 
 @pytest.fixture
