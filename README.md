@@ -227,7 +227,7 @@ One format for every error:
 | 415 | `unsupported_media_type` | Body is not JSON |
 | 422 | `location_not_found` | Unknown place, or no state given |
 | 422 | `location_outside_country` | Coordinates outside the USA |
-| 422 | `route_not_found` | No road connects the two (e.g. Hawaii) |
+| 422 | `route_not_found` | No road (e.g. Hawaii), or a point 5+ mi from one |
 | 422 | `no_station_in_range` | A stretch longer than 500 mi, no station |
 | 422 | `insufficient_start_fuel` | Cannot reach the first station |
 | 502 | `routing_unavailable` | The routing API failed |
@@ -243,9 +243,9 @@ error leaves a saved row or a cache entry behind.
 
 ```
 1 validate the body                         400 / 415, nothing touched
-2 cache key: sha256 of the normalized input
-3 cache hit -> load the saved trip          200, no call, no write
-4 place the start and finish (local data)   422
+2 place the start and finish (local data)   422
+3 cache key: sha256 of the normalized input
+4 cache hit -> load the saved trip          200, no call, no write
 5 ONE routing call (OSRM)                   502 / 504 / 422
 6 stations along the route + optimizer      422
 7 one transaction: Trip + its stops         all or nothing
@@ -256,7 +256,17 @@ error leaves a saved row or a cache entry behind.
 Code: `TripPlanner.plan` in `planner/services/trip_planning.py`.
 
 **One external call per request, zero on a cache hit.** Geocoding is a
-local lookup (section 5), so OSRM is the only call.
+local lookup (section 5), so OSRM is the only call. The start and finish
+are placed before the cache is read, so whether a request is valid never
+depends on what the cache holds.
+
+**Inside the USA.** Coordinates are checked against the US outline
+(Census, 1:5,000,000, in `data/us_outline.json`): Toronto, Monterrey,
+Tijuana or a point at sea are a 422 `location_outside_country`. OSRM
+starts a route at the road nearest to the coordinates, however far, so
+coordinates more than 5 mi from a road are a 422 `route_not_found`
+rather than a plan for somewhere else. Names are only looked up among US
+places.
 
 **Stations along the route.** OSRM gives the full road geometry (22,000
 points for Chicago to Los Angeles). It is simplified to a few hundred
@@ -293,7 +303,12 @@ all gunicorn workers. It stores **only `cache key -> trip_id`**: the
 database stays the one source of truth, and the times are computed per
 request. Entries live 24 h. Importing stations clears this cache, since
 new prices make saved plans stale; the container imports on every
-start, so a restart clears it too.
+start, so a restart clears it too. The cache only saves work: if Redis
+is down, trips are planned without it, and each worker leaves it alone
+for 30 s after a failure instead of waiting on it at every request.
+
+**Times.** The arrival is the departure plus the driving time, added in
+UTC, so a drive across a daylight-saving change is not an hour off.
 
 **Speed** (measured on a laptop, develop stack): a new plan takes
 0.1–1 s, almost all of it the OSRM call; a cached one 2–10 ms.
@@ -304,13 +319,14 @@ start, so a restart clears it too.
 config/          settings per environment: develop, staging,
                  production, test
 planner/         the Django app: models, serializers, views, admin
-  services/      trip_planning (the flow), optimizer, geo,
-                 station_search, station_import
+  services/      trip_planning (the flow), trip_cache, optimizer,
+                 geo, station_search, station_import
 integrations/    plain Python, imports nothing from planner
   routing/       RoutingProvider, OSRMProvider
   geocoding/     Geocoder, LocalGeocoder
-data/            the Spotter CSV and us_places.csv
-scripts/         build_places.py: builds us_places.csv, offline
+data/            the Spotter CSV, us_places.csv, us_outline.json
+scripts/         build_places.py, build_outline.py: build the two
+                 data files above, offline
 tests/           unit, integration, e2e
 postman/         the Postman collection
 ```
@@ -369,9 +385,8 @@ The 6 stations left (5 cities) are skipped at import and counted.
   rows are dropped.
 - **Estimates exclude** traffic, fueling time and driver hours of
   service; times are given in one time zone (`TIME_ZONE`).
-- Coordinates input is checked against **approximate boxes** around the
-  contiguous US, Alaska and Hawaii, so points just across a border may
-  pass. Names are only looked up among US places.
+- Coordinates are checked against the **US outline** at 1:5,000,000:
+  right to within about a mile of a border or a coast.
 - Prices are those at planning time, copied into each stop.
 
 ## 7. Design for extension
@@ -415,6 +430,8 @@ live traffic; live prices; detour cost; trading cost for fewer stops.
   Spotter for this assessment.
 - **US places:** [US Census Bureau Gazetteer files][gazetteer], public
   domain.
+- **US outline:** [US Census Bureau cartographic boundary file][cb] of
+  the nation, 1:5,000,000, public domain.
 - **Places the Gazetteer misses:** [Nominatim](https://nominatim.org/),
   queried once at build time, never per request. Data © OpenStreetMap
   contributors, [ODbL](https://www.openstreetmap.org/copyright).
@@ -425,3 +442,4 @@ live traffic; live prices; detour cost; trading cost for fewer stops.
   `ROUTING_BASE_URL` at your own OSRM.
 
 [gazetteer]: https://www.census.gov/geographies/reference-files/time-series/geo/gazetteer-files.html
+[cb]: https://www.census.gov/geographies/mapping-files/time-series/geo/cartographic-boundary.html

@@ -20,7 +20,9 @@ class Route:
     """A driving route, as the provider computed it.
 
     Attributes:
-        points: The route's geometry, from start to finish.
+        points: The route's geometry, from start to finish. The first and
+            last points are on the road: where the route really starts
+            and ends, near the points asked for.
         distance_m: Driving distance, in meters.
         duration_s: Driving time, in seconds.
         provider: Short name of the provider, e.g. "osrm".

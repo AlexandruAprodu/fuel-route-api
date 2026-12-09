@@ -255,6 +255,20 @@ def test_departure_defaults_to_now(api, route_stations):
     assert body["departure_time"][-6:] in {"-06:00", "-05:00"}
 
 
+def test_a_clock_time_that_does_not_exist_is_written_as_the_real_one(
+    api, route_stations
+):
+    """2:30 on 2099-03-08 does not exist in Chicago (2:00 -> 3:00).
+
+    It is read as 2:30 CST and written as that moment, 3:30 CDT; the
+    10 h drive ends at 13:30 CDT.
+    """
+    body = post(api, TRIP | {"departure_time": "2099-03-08T02:30:00"})["body"]
+
+    assert body["departure_time"] == "2099-03-08T03:30:00-05:00"
+    assert body["estimated_arrival"] == "2099-03-08T13:30:00-05:00"
+
+
 def test_unknown_fields_are_ignored(api, route_stations):
     """Extra fields neither fail nor change the plan."""
     response = post(api, TRIP | {"vehicle": "sports car", "extra": 1})
@@ -374,6 +388,10 @@ def test_a_trip_cannot_be_changed(api, route_stations, method):
         ({"start": "Atlantis, TX"}, "location_not_found"),
         (
             {"start": {"lat": 48.8566, "lng": 2.3522}},
+            "location_outside_country",
+        ),
+        (  # Toronto: inside the old box around the US, not in the US
+            {"start": {"lat": 43.6532, "lng": -79.3832}},
             "location_outside_country",
         ),
     ],

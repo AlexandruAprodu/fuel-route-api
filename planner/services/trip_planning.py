@@ -1,12 +1,13 @@
 """Plan a trip: the work behind POST /api/v1/trips.
 
-    cache -> resolve start and finish -> one routing call -> stations
+    resolve start and finish -> cache -> one routing call -> stations
     along the route -> cheapest fuel stops -> one short transaction
 
 Everything that can fail runs before the first write, and no network
 call happens inside the transaction. The cache maps a normalized request
 to a trip id, written only after the commit; the database stays the one
-source of truth.
+source of truth. The cache only saves work: when it is down, every
+request is planned anew.
 
 Known and accepted: two identical requests that miss the cache at the
 same moment both plan the trip (two routing calls, two trips).
@@ -16,11 +17,11 @@ import hashlib
 import json
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
-from functools import partial
+from functools import lru_cache, partial
+from pathlib import Path
 
-from django.core.cache import caches
 from django.db import transaction
 from django.utils import timezone
 
@@ -37,7 +38,12 @@ from planner.exceptions import (
     RoutingUnavailableError,
 )
 from planner.models import Trip, TripStop
-from planner.services.geo import BoundingBox, meters_to, simplify
+from planner.services.geo import (
+    Outline,
+    distance_between,
+    meters_to,
+    simplify,
+)
 from planner.services.optimizer import (
     FuelPlan,
     FuelStation,
@@ -45,26 +51,22 @@ from planner.services.optimizer import (
     plan_fuel_stops,
 )
 from planner.services.station_search import find_stations_along_route
+from planner.services.trip_cache import get_trip_cache
 from planner.timing import Stopwatch
 
 logger = logging.getLogger(__name__)
 
-TRIP_CACHE = "trips"  # the cache alias of planned trips
 ROUTE_TOLERANCE_M = 800.0  # route simplification: about half a mile
 COORDINATE_DECIMALS = 4  # about 11 m: closer points share a cached plan
 FUEL_STEP = Decimal("0.001")
 
-# Rough outlines of each country, for coordinates sent by clients. A
-# point near a border may pass (e.g. southern Ontario) and is then
-# refused later, with no route or no station. A country not listed
-# here is not checked.
-COUNTRY_AREAS = {
-    "US": [
-        BoundingBox(24.0, 49.5, -125.0, -66.5),  # contiguous states
-        BoundingBox(51.0, 71.5, -180.0, -129.5),  # Alaska
-        BoundingBox(18.5, 22.5, -160.5, -154.5),  # Hawaii
-    ],
-}
+DATA_DIR = Path(__file__).resolve().parents[2] / "data"
+# The outline of each country served, for coordinates sent by clients;
+# built by scripts/build_outline.py. A country not listed is not checked.
+COUNTRY_OUTLINES = {"US": DATA_DIR / "us_outline.json"}
+# Coordinates sent by a client may be at most this far from a road: the
+# routing service starts the route at the nearest road, however far.
+MAX_DISTANCE_TO_ROAD_M = 8_000.0  # about 5 mi
 
 
 @dataclass(frozen=True)
@@ -119,24 +121,34 @@ class PlanningResult:
 
 
 def is_inside_country(point: Coordinates, country: str) -> bool:
-    """Tell whether a point is roughly inside a country.
+    """Tell whether a point is inside a country.
 
     Args:
         point: The point.
         country: ISO 3166-1 alpha-2 code, e.g. "US".
 
     Returns:
-        True if it is inside one of the country's areas, or if the
-        country's areas are not known.
+        True if it is inside the country's outline, or if the country has
+        no outline.
     """
-    areas = COUNTRY_AREAS.get(country)
-    if areas is None:
+    path = COUNTRY_OUTLINES.get(country)
+    if path is None:
         return True
-    return any(
-        area.min_lat <= point.lat <= area.max_lat
-        and area.min_lng <= point.lng <= area.max_lng
-        for area in areas
-    )
+    return _load_outline(path).contains(point)
+
+
+@lru_cache
+def _load_outline(path: Path) -> Outline:
+    """Read an outline file, once per process.
+
+    Args:
+        path: JSON with "rings": lists of [lng, lat] points.
+
+    Returns:
+        The outline.
+    """
+    with path.open(encoding="utf-8") as file:
+        return Outline.from_rings(json.load(file)["rings"])
 
 
 class TripPlanner:
@@ -173,33 +185,49 @@ class TripPlanner:
                 there is no route, the routing service fails, or the
                 route cannot be fueled (see planner.exceptions).
         """
-        departure = request.departure_time or timezone.localtime().replace(
-            microsecond=0
-        )
+        # Times are added in UTC: added to the local clock time, a drive
+        # across a daylight-saving change would be an hour off.
+        departure = (
+            request.departure_time or timezone.now().replace(microsecond=0)
+        ).astimezone(UTC)
+        # Resolved before the cache, so a request is valid or not whatever
+        # the cache holds. Local lookups: no network call.
+        start = self._resolve(request.start)
+        finish = self._resolve(request.finish)
         start_fuel = self._start_fuel(request)
         key = self._cache_key(request, start_fuel)
 
-        trip = self._load(caches[TRIP_CACHE].get(key))
+        trip = self._load(get_trip_cache().get(key))
         created = trip is None
         if created:
-            trip = self._load(self._plan_new_trip(request, start_fuel, key))
+            trip_id = self._plan_new_trip(
+                request, start, finish, start_fuel, key
+            )
+            trip = self._load(trip_id)
 
         # To the second, like the departure.
         driving = timedelta(seconds=round(trip.estimated_duration * 3600))
         return PlanningResult(
             trip=trip,
             created=created,
-            departure_time=departure,
-            estimated_arrival=departure + driving,
+            departure_time=timezone.localtime(departure),
+            estimated_arrival=timezone.localtime(departure + driving),
         )
 
     def _plan_new_trip(
-        self, request: TripRequest, start_fuel: Decimal, key: str
+        self,
+        request: TripRequest,
+        start: Coordinates,
+        finish: Coordinates,
+        start_fuel: Decimal,
+        key: str,
     ) -> int:
         """Compute a new plan and save it.
 
         Args:
             request: What the client asks to plan.
+            start: Where the trip starts, resolved.
+            finish: Where the trip ends, resolved.
             start_fuel: Fuel in the tank at departure.
             key: The request's cache key.
 
@@ -207,9 +235,9 @@ class TripPlanner:
             The id of the saved trip.
         """
         stopwatch = Stopwatch()
-        start = self._resolve(request.start)
-        finish = self._resolve(request.finish)
         route = self._fetch_route(start, finish)
+        self._check_near_road(request.start, route.points[0], "start")
+        self._check_near_road(request.finish, route.points[-1], "finish")
 
         unit = self.config.distance_unit
         distance = meters_to(unit, route.distance_m)
@@ -376,6 +404,39 @@ class TripPlanner:
                 "The routing service is unavailable."
             ) from error
 
+    def _check_near_road(
+        self, location: LocationInput, road: Coordinates, label: str
+    ) -> None:
+        """Refuse coordinates far from where the route starts or ends.
+
+        The routing service starts (or ends) the route at the road nearest
+        to the coordinates, however far that is, so the plan would be for
+        another place. Place names are not checked: they come from the
+        list of US places, and a big place is measured from its centre.
+
+        Args:
+            location: The start or finish, as the client gave it.
+            road: Where the route starts or ends, on the road.
+            label: "start" or "finish", for the message.
+
+        Raises:
+            NoRouteFoundError: The coordinates are too far from the road.
+        """
+        if location.coordinates is None:
+            return
+        unit = self.config.distance_unit
+        distance = distance_between(location.coordinates, road, unit)
+        limit = meters_to(unit, MAX_DISTANCE_TO_ROAD_M)
+        if distance > limit:
+            raise NoRouteFoundError(
+                f"The {label} is {distance:.1f} {unit} from the nearest "
+                f"road; at most {limit:.0f} {unit} is accepted.",
+                details={
+                    "location": label,
+                    "distance_to_road": round(distance, 1),
+                },
+            )
+
     def _build_plan(
         self,
         points: list[Coordinates],
@@ -433,7 +494,7 @@ class TripPlanner:
             )
             for number, stop in enumerate(stops, start=1)
         )
-        transaction.on_commit(partial(caches[TRIP_CACHE].set, key, trip.pk))
+        transaction.on_commit(partial(get_trip_cache().set, key, trip.pk))
 
 
 def get_trip_planner() -> TripPlanner:

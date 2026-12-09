@@ -11,6 +11,7 @@ from integrations.geocoding.base import get_geocoder
 from integrations.routing.base import get_routing_provider
 from planner.config import get_planner_config
 from planner.models import Station
+from planner.services.trip_cache import get_trip_cache
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -37,12 +38,18 @@ def fresh_settings_objects() -> Iterator[None]:
     """Rebuild the objects built once per process from settings.
 
     Without this, a test that overrides a setting (e.g. GEOCODER) would
-    still get the object built from the old value.
+    still get the object built from the old value, and a trip cache that
+    failed in one test would still be skipped in the next.
 
     Yields:
         Nothing; the cached objects are dropped before and after the test.
     """
-    factories = [get_geocoder, get_routing_provider, get_planner_config]
+    factories = [
+        get_geocoder,
+        get_routing_provider,
+        get_planner_config,
+        get_trip_cache,
+    ]
     for factory in factories:
         factory.cache_clear()
     yield

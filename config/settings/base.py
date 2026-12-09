@@ -77,18 +77,23 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 # --- Cache (Redis, shared by all gunicorn workers) --------------------------
 # Trip plans get their own Redis DB: clearing them after a station import
 # (FLUSHDB) never touches the caches of other apps.
+# A Redis that does not answer fails fast (the planner then works without
+# the cache) instead of holding each request for the system's TCP timeout.
 REDIS_CACHE = "django.core.cache.backends.redis.RedisCache"
+REDIS_OPTIONS = {"socket_connect_timeout": 1, "socket_timeout": 1}  # s
 CACHES = {
     "default": {
         "BACKEND": REDIS_CACHE,
         "LOCATION": env("REDIS_URL", default="redis://localhost:6379/0"),
         "KEY_PREFIX": "fuelroute",
+        "OPTIONS": REDIS_OPTIONS,
     },
     "trips": {
         "BACKEND": REDIS_CACHE,
         "LOCATION": env("TRIP_CACHE_URL", default="redis://localhost:6379/1"),
         "KEY_PREFIX": "fuelroute",
         "TIMEOUT": env.int("TRIP_CACHE_TIMEOUT", default=86400),
+        "OPTIONS": REDIS_OPTIONS,
     },
 }
 
