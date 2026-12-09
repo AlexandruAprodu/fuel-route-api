@@ -10,31 +10,23 @@ from integrations.geocoding.base import get_geocoder
 from planner.config import get_planner_config
 
 FIXTURES = Path(__file__).parent / "fixtures"
-LOCMEM = "django.core.cache.backends.locmem.LocMemCache"
 
 
 @pytest.fixture(autouse=True)
-def isolated_cache(settings) -> Iterator[None]:
-    """Give every test fresh in-memory caches instead of Redis.
+def isolated_cache() -> Iterator[None]:
+    """Start and end every test with empty caches.
 
-    No Redis is needed to run the tests, and no cached value leaks from
-    one test to the next.
-
-    Args:
-        settings: pytest-django's settings override.
+    The test settings keep the caches in memory, so no Redis is needed;
+    clearing them keeps a cached value from leaking into the next test.
 
     Yields:
         Nothing; the caches are cleared again after the test.
     """
-    settings.CACHES = {
-        "default": {"BACKEND": LOCMEM, "LOCATION": "default"},
-        "trips": {"BACKEND": LOCMEM, "LOCATION": "trips"},
-    }
-    for alias in settings.CACHES:
-        caches[alias].clear()
+    for cache in caches.all():
+        cache.clear()
     yield
-    for alias in settings.CACHES:
-        caches[alias].clear()
+    for cache in caches.all():
+        cache.clear()
 
 
 @pytest.fixture(autouse=True)

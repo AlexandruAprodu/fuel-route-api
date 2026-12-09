@@ -43,7 +43,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      DJANGO_SECRET_KEY: ci-only-not-a-secret
+      DJANGO_SETTINGS_MODULE: config.settings.test
       DATABASE_URL: postgres://fuel:fuel@localhost:5432/fuel
     steps:
       - uses: actions/checkout@v7
@@ -56,6 +56,19 @@ jobs:
       - run: python manage.py check
       - run: python manage.py makemigrations --check --dry-run
       - run: pytest
+      # The values a deployment of either environment would be given.
+      - name: Staging and production pass Django's deploy checks
+        env:
+          DJANGO_ALLOWED_HOSTS: api.example.com
+          DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS: "True"
+          DJANGO_SECURE_HSTS_PRELOAD: "True"
+        run: |
+          export DJANGO_SECRET_KEY="$(python -c \
+            'import secrets; print(secrets.token_urlsafe(50))')"
+          for environment in staging production; do
+            DJANGO_SETTINGS_MODULE=config.settings.$environment \
+              python manage.py check --deploy --fail-level WARNING
+          done
 
   docker:
     needs: [lint, test]

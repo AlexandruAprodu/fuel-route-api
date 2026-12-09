@@ -3,7 +3,8 @@ FROM python:3.15-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    DJANGO_SETTINGS_MODULE=config.settings.production
 
 WORKDIR /app
 
@@ -13,9 +14,10 @@ RUN pip install -r requirements.txt
 
 COPY . .
 
-# Static files are baked into the image. The secret is a throwaway, needed
-# only to load the settings.
-RUN DJANGO_SECRET_KEY=build-only python manage.py collectstatic --noinput \
+# Static files are baked into the image. The secret and host are
+# throwaways, needed only to load the production settings.
+RUN DJANGO_SECRET_KEY=build-only DJANGO_ALLOWED_HOSTS=build \
+    python manage.py collectstatic --noinput \
     && chmod +x docker/entrypoint.sh \
     && useradd --create-home app
 

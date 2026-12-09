@@ -9,7 +9,9 @@ select = [
     "D",  # every module, class and function has a docstring
     # Documented returns, yields and raises (pydoclint rules, preview only
     # in ruff 0.17; the exact ruff version is pinned in requirements-dev).
-    "DOC201", "DOC202", "DOC402", "DOC403", "DOC501", "DOC502",
+    # DOC502 is left out: it rejects documenting an exception raised by a
+    # helper, yet callers must know every exception a function lets out.
+    "DOC201", "DOC202", "DOC402", "DOC403", "DOC501",
 ]
 preview = true
 explicit-preview-rules = true
@@ -18,7 +20,7 @@ explicit-preview-rules = true
 convention = "google"
 
 [tool.pytest.ini_options]
-DJANGO_SETTINGS_MODULE = "config.settings"
+DJANGO_SETTINGS_MODULE = "config.settings.test"
 testpaths = ["tests"]
 addopts = "-m 'not e2e'"
 markers = [

@@ -24,6 +24,10 @@ services:
   web:
     build: .
     env_file: .env
+    environment:
+      # Compose is the develop environment, whatever the image defaults to.
+      DJANGO_SETTINGS_MODULE: >-
+        ${DJANGO_SETTINGS_MODULE:-config.settings.develop}
     ports:
       - "8000:8000"
     volumes:
