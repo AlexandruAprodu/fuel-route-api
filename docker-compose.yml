@@ -29,7 +29,7 @@ services:
       DJANGO_SETTINGS_MODULE: >-
         ${DJANGO_SETTINGS_MODULE:-config.settings.develop}
     ports:
-      - "8000:8000"
+      - "${PORT:-8000}:${PORT:-8000}"
     volumes:
       - ./data:/app/data:ro
     depends_on:
@@ -37,14 +37,16 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    # Runs inside the web container: localhost is the container itself.
     healthcheck:
       test:
         - CMD
         - python
         - -c
         - >-
-          import urllib.request;
-          urllib.request.urlopen('http://localhost:8000/api/schema/')
+          import os, urllib.request;
+          urllib.request.urlopen(
+          f"http://localhost:{os.environ['PORT']}/api/schema/")
       interval: 10s
       timeout: 5s
       retries: 5

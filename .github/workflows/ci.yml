@@ -60,6 +60,8 @@ jobs:
       - name: Staging and production pass Django's deploy checks
         env:
           DJANGO_ALLOWED_HOSTS: api.example.com
+          REDIS_URL: redis://localhost:6379/0
+          TRIP_CACHE_URL: redis://localhost:6379/1
           DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS: "True"
           DJANGO_SECURE_HSTS_PRELOAD: "True"
         run: |
@@ -77,7 +79,10 @@ jobs:
       - uses: actions/checkout@v7
       - run: cp .env.example .env
       - run: docker compose up -d --build --wait
-      - run: curl -fsS http://localhost:8000/api/schema/ > /dev/null
+      # The stack runs on this runner, on the port .env gives it.
+      - run: |
+          set -a && . ./.env && set +a
+          curl -fsS "http://localhost:${PORT}/api/schema/" > /dev/null
       - if: failure()
         run: docker compose logs
       - if: always()

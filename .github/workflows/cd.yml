@@ -56,6 +56,7 @@ jobs:
     env:
       IMAGE: ${{ needs.build-and-push.outputs.image }}:sha-${{ github.sha }}
       DJANGO_SETTINGS_MODULE: config.settings.staging
+      BASE_URL: ${{ vars.BASE_URL }}  # set on the staging environment
     steps:
       - name: Pull the image of this commit
         run: echo "docker pull $IMAGE"
@@ -66,7 +67,7 @@ jobs:
       - name: Rolling update
         run: echo "replace the replicas one by one with $IMAGE"
       - name: Smoke test
-        run: echo "curl -fsS https://staging.example.com/api/schema/"
+        run: echo "curl -fsS $BASE_URL/api/schema/"
       - name: Roll back on failure
         if: failure()
         run: echo "redeploy the previous image tag"
@@ -79,6 +80,7 @@ jobs:
     env:
       IMAGE: ${{ needs.build-and-push.outputs.image }}:sha-${{ github.sha }}
       DJANGO_SETTINGS_MODULE: config.settings.production
+      BASE_URL: ${{ vars.BASE_URL }}  # set on the production environment
     steps:
       - name: Pull the image of this commit
         run: echo "docker pull $IMAGE"
@@ -89,7 +91,7 @@ jobs:
       - name: Rolling update
         run: echo "replace the replicas one by one with $IMAGE"
       - name: Smoke test
-        run: echo "curl -fsS https://api.example.com/api/schema/"
+        run: echo "curl -fsS $BASE_URL/api/schema/"
       - name: Roll back on failure
         if: failure()
         run: echo "redeploy the previous image tag"
